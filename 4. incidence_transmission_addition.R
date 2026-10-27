@@ -7,10 +7,14 @@ library(tidyverse)
 library(readxl)
 
 
-# 1. Directory ----------------------------------------------------
+# 1. Directory and input data -------------------------------------
 directory <- "G:/My Drive/codigos/ANC_genetic_diversity"
 
-# ANC22_merged <- readRDS(file.path(directory, "ANC22_final.rds"))
+# Runs on its own: reads what 03_naive_COI.R saved, and writes a DIFFERENT
+# file (ANC22_final). Never read and write the same file in one script: if the
+# input already carried the incidence columns, the join below would add them a
+# second time and dplyr would rename the pair to .x and .y.
+ANC22_merged <- readRDS(file.path(directory, "ANC22_coi.rds"))
 
 
 # 2. Read the incidence file --------------------------------------
@@ -97,21 +101,38 @@ incidence_key <- incidence %>%
 # one row per district-year?
 incidence_key %>% count(key_inc, year) %>% filter(n > 1)
 
+# `year` comes from 00_metadata_prep.R and is used as it is: the join is by
+# district AND year, so the same code works for 2022, for 2023, or for both
+# years stacked in one table. Nothing here assumes a single year.
+
+n_before <- nrow(ANC22_merged)
+
 ANC22_merged <- ANC22_merged %>%
+  # drop these if a previous run already added them, so re-running this
+  # script replaces the columns instead of duplicating them as .x / .y
+  select(-any_of(c("annual_cases", "population", "incidence_1000",
+                   "transmission_intensity", "key_inc"))) %>%
   mutate(
     key_inc = {
       k <- norm_name(district)
       coalesce(district_lookup[k], k)
-    },
-    year = as.integer(format(as.Date(date, format = "%m/%d/%Y"), "%Y"))
+    }
   ) %>%
   left_join(incidence_key, by = c("key_inc", "year"))
 
 # checks
-nrow(ANC22_merged)                                 # still 487
-count(ANC22_merged, year)                          # all 2022?
+n_before
+nrow(ANC22_merged)                                 # must be identical
+count(ANC22_merged, year)                          # which years are in here
 sum(is.na(ANC22_merged$incidence_1000))            # should be 0
-ANC22_merged %>% count(district, year, incidence_1000)
+
+# every district-year present must have found its incidence
+ANC22_merged %>%
+  count(district, year, incidence_1000) %>%
+  arrange(year, district)
+
+# does the incidence file cover every year we have samples for?
+setdiff(unique(ANC22_merged$year), unique(incidence_key$year))
 
 
 # 6. Transmission intensity ---------------------------------------
