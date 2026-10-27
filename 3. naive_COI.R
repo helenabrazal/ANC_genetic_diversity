@@ -7,11 +7,16 @@ library(tidyverse)
 library(gridExtra)
 
 
-# 1. Directory ----------------------------------------------------
+# 1. Directory and input data -------------------------------------
 directory <- "G:/My Drive/codigos/ANC_genetic_diversity"
 
-# Run 01_leer_ANC2022.R first, or load what it saved:
-# ANC22_merged <- readRDS(file.path(directory, "ANC22_merged.rds"))
+# This script runs on its own: it reads what 01_leer_ANC2022.R saved, so the
+# only requirement is that 01 has been run at some point, not in this session.
+#   ANC22_allele_coi : allele table joined to the MOIRE output (sample x locus x allele)
+#   ANC22_merged     : one row per sample, metadata + eCOI + meanHe + parasitaemia
+
+ANC22_allele_coi <- readRDS(file.path(directory, "ANC22_allele_coi.rds"))
+ANC22_merged     <- readRDS(file.path(directory, "ANC22_merged.rds"))
 
 
 # 2. Keep diversity targets only ----------------------------------
@@ -19,11 +24,6 @@ directory <- "G:/My Drive/codigos/ANC_genetic_diversity"
 # diversity targets are validated for COI and diversity work: the resistance
 # targets sit in low-complexity regions (homopolymers, tandem repeats) and
 # produce more false positives. Diversity targets are the ones ending in -1A.
-#
-# Note on which allele table this uses: the reference script reads an already
-# renamed and NIDA-deduplicated file. Here we use ANC22_allele_coi from
-# script 01, which is the allele table inner-joined to the MOIRE output, so
-# the sequencing controls and the repeat runs are already gone.
 
 alleles_clean_div <- ANC22_allele_coi %>%
   filter(str_detect(Locus, "-1A$"))
@@ -86,13 +86,19 @@ grid.arrange(grobs = list(g1, g2), nrow = 2, ncol = 1)
 # no naive COI shows up as NA instead of disappearing.
 
 ANC22_merged <- ANC22_merged %>%
-  left_join(coi_coverage, by = "SampleID")
+  left_join(coi_coverage, by = "SampleID") %>%
+  # the metadata file came with its own COI column of unknown origin. Renamed
+  # so nobody picks it up by mistake instead of Naive_coi or the MOIRE eCOI.
+  rename(COI_metadata = COI)
 
 # checks
 nrow(ANC22_merged)                        # still 487
 sum(is.na(ANC22_merged$Naive_coi))
+names(ANC22_merged)
 
-write_csv(ANC22_merged, file.path(directory, "ANC22_merged_naiveCOI.csv"))
+# output of this script, input of 04_incidence.R
+saveRDS(ANC22_merged, file.path(directory, "ANC22_coi.rds"))
+write_csv(ANC22_merged, file.path(directory, "ANC22_coi.csv"))
 
 
 # 6. Naive COI by province ----------------------------------------
@@ -109,9 +115,8 @@ summary(aov(Naive_coi ~ province, data = ANC22_merged))
 
 
 # 7. Naive COI against MOIRE eCOI ---------------------------------
-# Not in the reference script, but worth one look: the two estimates of the
-# same quantity. They should agree broadly; where they do not is where the
-# statistical model is doing work the naive count cannot.
+# Two estimates of the same quantity. They should agree broadly; where they do
+# not is where the statistical model is doing work the naive count cannot.
 
 ggplot(ANC22_merged, aes(Naive_coi, post_effective_coi_med)) +
   geom_point(size = 1.2, colour = "#0C4A6E", alpha = 0.7) +
@@ -125,26 +130,23 @@ cor.test(ANC22_merged$Naive_coi, ANC22_merged$post_effective_coi_med,
 
 # 8. Is the metadata "COI" column the same as our naive COI? ------
 # COI came with ANC2022_metadata.txt and nobody knows how it was produced.
-# If it is identical to Naive_coi, the question is settled. If it is close but
-# not identical, it was computed the same way on a different allele table
-# (a different filter, or before the NIDA dedup). If it is unrelated, it was
-# computed by some other method and should not be used.
 
 ANC22_merged %>%
   summarise(
-    n_compared = sum(!is.na(COI) & !is.na(Naive_coi)),
-    n_equal    = sum(COI == Naive_coi, na.rm = TRUE),
-    pct_equal  = round(100 * mean(COI == Naive_coi, na.rm = TRUE), 1),
-    max_diff   = max(abs(COI - Naive_coi), na.rm = TRUE)
+    n_compared = sum(!is.na(COI_metadata) & !is.na(Naive_coi)),
+    n_equal    = sum(COI_metadata == Naive_coi, na.rm = TRUE),
+    pct_equal  = round(100 * mean(COI_metadata == Naive_coi, na.rm = TRUE), 1),
+    max_diff   = max(abs(COI_metadata - Naive_coi), na.rm = TRUE)
   )
 
 # where they disagree
 ANC22_merged %>%
-  filter(COI != Naive_coi) %>%
-  select(SampleID, district, COI, Naive_coi, post_effective_coi_med, Reads) %>%
-  arrange(desc(abs(COI - Naive_coi)))
+  filter(COI_metadata != Naive_coi) %>%
+  select(SampleID, district, COI_metadata, Naive_coi,
+         post_effective_coi_med, Reads) %>%
+  arrange(desc(abs(COI_metadata - Naive_coi)))
 
-ggplot(ANC22_merged, aes(Naive_coi, COI)) +
+ggplot(ANC22_merged, aes(Naive_coi, COI_metadata)) +
   geom_count(colour = "#0C4A6E", alpha = 0.7) +
   geom_abline(slope = 1, intercept = 0, colour = "#94A3B8", linetype = "dashed") +
   labs(x = "Naive COI (this script)", y = "COI (from the metadata file)") +
