@@ -233,7 +233,7 @@ count(HFS_matched, district, year)
 
 HFS_harmonised <- HFS_matched %>%
   select(SampleID, NIDA, population,
-         province, district, year, season,
+         province, district, us, year, season,
          age, parasitemia, incidence_1000, transmission_intensity,
          prevalence, n_tested,
          Naive_coi, post_effective_coi_med, prob_polyclonal,
