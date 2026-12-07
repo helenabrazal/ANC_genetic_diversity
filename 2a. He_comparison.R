@@ -52,7 +52,7 @@
 #   he_subset_scan.png               population means as the subset grows
 #   he_sensitivity_locus_set.csv/.docx  He per district AND per province, on
 #                                    all loci and on each subset size
-#                                    (sens_sizes: 30, 50, 80), with the rank
+#                                    (sens_sizes: 10, 30, 50, 80), with the rank
 #                                    on each
 #   he_sensitivity_locus_set_agreement.csv  each subset against the full
 #                                    panel: Spearman, largest He difference,
@@ -102,11 +102,11 @@ use_working_only <- TRUE
 #            "he0.4", "he0.3", "he0.2"
 #   a number a fixed count, e.g. 30 to follow the published analysis
 #
-# Default: 30, the paper's number, so our results are comparable with it.
-# Section 4b then says whether 30 falls at a natural break in our own curve
-# or in the middle of a smooth run, and the scan shows what would change at
-# 25, 35 or 50. If 30 turns out to sit badly, change this one line.
-n_top_choice <- 30
+# Set to 10 (Helena, 7/12/2026). The published analysis used 30; section 4b
+# says whether 10 falls at a natural break in our own curve or in the middle
+# of a smooth run, and the scan below shows what would change at other
+# counts. To go back to the paper's number, change this one line to 30.
+n_top_choice <- 10
 
 dpi_out <- 600
 
@@ -765,7 +765,9 @@ ggsave(file.path(out_dir, "he_mean_by_population.png"), p_mean,
 # The province comes from the metadata written by 0a and 0b, because the
 # MOIRE output only knows the district.
 
-sens_sizes <- c(30, 50, 80)
+# the headline count is compared against larger subsets and against every
+# locus, so the sensitivity spans the whole range rather than only big sets
+sens_sizes <- c(10, 30, 50, 80)
 sens_sizes <- sort(unique(sens_sizes[sens_sizes < n_distinct(he$target)]))
 
 meta_files <- file.path(directory, c("ANC22_metadata_clean.rds",
@@ -870,6 +872,10 @@ if (all(file.exists(meta_files))) {
               max_difference  = max(abs(difference)),
               max_rank_shift  = max(abs(rank_shift)),
               units_reordered = sum(rank_shift != 0),
+              # WHICH units move, not just how many: a swap in the middle of
+              # the ranking matters much less than one at the top
+              which_reordered = paste(unit_name[rank_shift != 0],
+                                      collapse = ", "),
               .groups = "drop") %>%
     arrange(level, year, n_loci)
   
