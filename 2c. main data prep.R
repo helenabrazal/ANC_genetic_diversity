@@ -14,7 +14,7 @@
 #   0b. metadata prep 2023.R  ->  ANC23_metadata_clean.rds
 #   0c. locus map.R           ->  locus_map.rds
 #   2a. He calculation.R      ->  targets_working_both_years.rds
-#                                 targets_top30_diverse.rds
+#                                 targets_top<n>_diverse.rds
 #   2b. relatedness.R         ->  IBD_district_year.rds, IBD_per_sample.rds
 #   2c. this script           ->  ANC_merged.rds  (+ ANC_merged_all.rds)
 #
@@ -23,12 +23,12 @@
 #
 # What the joins attach, in order:
 #   section 9   meanHe per district-year, over the 30 most diverse loci, with
-#               meanHe_top30 and meanHe_all kept beside it as the sensitivity
+#               meanHe_top and meanHe_all kept beside it as the sensitivity
 #   section 9b  pct_related / pct_related_25 / n_pairs_ibd per district-year
 #   section 9b2 the per-woman relatedness (mean_rel, max_rel, degree_pct...)
 #   section 9b3 removes the women with no genotypes, since this is an
 #               analysis of genetic data
-#   section 9c  removes the district-years with fewer than 30 genotyped
+#   section 9c  removes the district-years with fewer than 25 genotyped
 #               women, the inclusion rule for every analysis downstream
 
 library(tidyverse)
@@ -240,12 +240,15 @@ He_all %>% count(year, is_diversity = !is.na(target))
 good_targets <- readRDS(file.path(directory, "targets_working_both_years.rds"))
 
 # WHICH LOCI THE DATABASE He IS BUILT ON (Helena, 7/12/2026)
-# The headline He is the mean over the 30 MOST DIVERSE loci, not over all of
-# them. The reason is dilution: a locus that is near-monomorphic everywhere
-# adds a value close to zero to every district's mean, so it pulls all the
-# districts towards each other and shrinks the very differences the analysis
-# is about. With the subset the districts sit about 0.15 higher and the
-# differences between them are not diluted.
+# The headline He is the mean over the n_top MOST DIVERSE loci, not over all
+# of them. The reason is dilution: a locus that is near-monomorphic
+# everywhere adds a value close to zero to every district's mean, so it pulls
+# all the districts towards each other and shrinks the very differences the
+# analysis is about. With the subset the districts sit higher and the
+# differences between them are not diluted. The narrower the subset, the
+# stronger both effects: with 10 loci the He is higher than with 30, and it
+# rests on 10 numbers per district-year, so check n_loci_top in the printout
+# below before trusting a district-year's value.
 #
 # The subset cannot bias the comparison between districts, because the loci
 # are ranked on their median He across ALL populations, never within one.
@@ -255,12 +258,25 @@ good_targets <- readRDS(file.path(directory, "targets_working_both_years.rds"))
 # as the sensitivity: the two rank the districts the same way (Spearman 0.96
 # to 0.99, no district moving more than one place), so any analysis can be
 # repeated on it.
-he_set     <- "top30"          # "top30" or "all"; this chooses the headline
-top_file   <- file.path(directory, "targets_top30_diverse.rds")
+# n_top must be the same number as n_top_choice in "2a. He calculation.R",
+# because that script names the file after it. It is written here rather than
+# buried in a file name so that changing the headline is one line in each
+# script and the mismatch is caught instead of guessed.
+n_top  <- 10                   # Helena, 7/12/2026 (was 30)
+he_set <- "top"                # "top" or "all"; this chooses the headline
 
-if (!file.exists(top_file))
-  stop("targets_top30_diverse.rds not found. Run '2a. He calculation.R' ",
-       "first: it chooses the 30 most diverse loci and saves the list.")
+top_file <- file.path(directory, paste0("targets_top", n_top, "_diverse.rds"))
+
+if (!file.exists(top_file)) {
+  # which lists DO exist, so a mismatch says what to do rather than only
+  # that something is missing
+  have <- list.files(directory, pattern = "^targets_top\\d+_diverse\\.rds$")
+  stop(basename(top_file), " not found. Set n_top here to the same number as ",
+       "n_top_choice in '2a. He calculation.R' and run that script first. ",
+       if (length(have) > 0)
+         paste0("Lists that do exist: ", paste(have, collapse = ", "), ".")
+       else "No list of top loci exists yet.")
+}
 
 top_targets <- readRDS(top_file)
 
@@ -271,16 +287,16 @@ He_district <- He_all %>%
   filter(!is.na(target), !is.na(post_stat_med)) %>%
   group_by(year, district) %>%
   summarise(
-    meanHe_top30 = mean(post_stat_med[target %in% top_targets]),
-    n_loci_top30 = sum(target %in% top_targets),
+    meanHe_top   = mean(post_stat_med[target %in% top_targets]),
+    n_loci_top   = sum(target %in% top_targets),
     meanHe_all   = mean(post_stat_med[target %in% good_targets]),
     n_loci_all   = sum(target %in% good_targets),
     .groups = "drop"
   ) %>%
   # meanHe is the one every later script uses, so which set it is comes from
   # he_set above and nowhere else
-  mutate(meanHe = if (he_set == "top30") meanHe_top30 else meanHe_all,
-         n_loci = if (he_set == "top30") n_loci_top30 else n_loci_all)
+  mutate(meanHe = if (he_set == "top") meanHe_top else meanHe_all,
+         n_loci = if (he_set == "top") n_loci_top else n_loci_all)
 
 # checks
 cat("\nHe per district-year, both locus sets (meanHe is the", he_set,
@@ -288,10 +304,10 @@ cat("\nHe per district-year, both locus sets (meanHe is the", he_set,
 He_district %>% mutate(across(where(is.numeric), ~ round(.x, 3))) %>%
   print(n = Inf, width = Inf)
 
-cat("\nDifference the locus set makes (top 30 minus all):\n")
+cat("\nDifference the locus set makes (top", n_top, "minus all):\n")
 He_district %>%
-  summarise(mean_difference = mean(meanHe_top30 - meanHe_all),
-            max_difference  = max(abs(meanHe_top30 - meanHe_all))) %>%
+  summarise(mean_difference = mean(meanHe_top - meanHe_all),
+            max_difference  = max(abs(meanHe_top - meanHe_all))) %>%
   mutate(across(everything(), ~ round(.x, 3))) %>% print(width = Inf)
 
 sum(is.na(He_all$post_stat_med))   # loci with no He estimate
@@ -467,7 +483,7 @@ ANC_merged %>% filter(is.na(post_effective_coi_med)) %>%
 
 ANC_merged <- ANC_merged %>%
   left_join(He_district %>% select(year, district, meanHe, n_loci,
-                                   meanHe_top30, meanHe_all),
+                                   meanHe_top, meanHe_all),
             by = c("year", "district"))
 
 # checks. Same as above: 0 while every district has He in both years, but a
@@ -721,7 +737,7 @@ stopifnot(all(!is.na(ANC_merged$post_effective_coi_med)))
 # written to district_years_dropped.csv, and ANC_merged_all.rds, saved in
 # 9b3, still holds every woman, so the filter can be audited or undone.
 
-min_women <- 30
+min_women <- 25
 
 ANC_merged <- ANC_merged %>%
   group_by(year, district) %>%
