@@ -27,10 +27,20 @@
 # (some amplicons are diverse everywhere), and pairing removes it. An
 # unpaired test on these numbers mostly measures the loci, not the districts.
 #
+# Section 2b is the between-year question, which used to sit in the locus map
+# script: is the 2022 versus 2023 difference biology or the pipeline version?
+# It belongs here, because it needs the He VALUES and works locus by locus,
+# and because this way ONE script decides which loci are usable.
+#
 # Inputs:
 #   Moire_output_2022/*He_Results.txt, Moire_output_2023/*He_Results.txt
-#   locus_map.rds, targets_working_both_years.rds   (from script 1)
-# Outputs, in He_diagnostics/:
+#   locus_map.rds   (from "0c. locus map.R")
+# Outputs, in He_diagnostics/ unless said otherwise:
+#   he_per_locus_both_years.csv      one row per locus: its He in each year
+#   he_year_comparison.png           the same locus in both years, 600 dpi
+#   he_compare_shared_loci.csv       district means on all loci vs shared loci
+#   targets_working_both_years.rds   (main folder) the loci usable in both
+#                                    years, read by "2. main data prep.R"
 #   he_per_locus_population.csv      one row per locus x population
 #   he_per_population.csv            one row per population: mean He + CI
 #   he_per_locus_summary.csv         one row per locus, across populations,
@@ -40,6 +50,16 @@
 #                                    move with the number of loci used
 #   he_locus_cutoff_choice.png       the ranked curve with the candidate cuts
 #   he_subset_scan.png               population means as the subset grows
+#   he_sensitivity_locus_set.csv/.docx  He per district AND per province, on
+#                                    all loci and on each subset size
+#                                    (sens_sizes: 30, 50, 80), with the rank
+#                                    on each
+#   he_sensitivity_locus_set_agreement.csv  each subset against the full
+#                                    panel: Spearman, largest He difference,
+#                                    largest rank shift, how many units
+#                                    reordered
+#   he_sensitivity_locus_set.png     mean He against subset size, one line
+#                                    per district or province
 #   he_population_tests.csv/.docx    the comparisons, p < 0.05 in bold
 #   he_by_population.png             step 1, the distribution per population
 #   he_locus_ranked.png              step 2, the loci ranked by He
@@ -60,11 +80,17 @@ dir.create(out_dir, showWarnings = FALSE)
 moire_dir_2022 <- file.path(directory, "Moire_output_2022")
 moire_dir_2023 <- file.path(directory, "Moire_output_2023")
 
-locus_map    <- readRDS(file.path(directory, "locus_map.rds"))
-good_targets <- readRDS(file.path(directory, "targets_working_both_years.rds"))
+locus_map <- readRDS(file.path(directory, "locus_map.rds"))
 
-# TRUE = only the 158 loci that worked in both years (what script 2 uses).
-# FALSE = all 165 diversity loci, which lets the 7 dead 2022 amplicons back in.
+# A locus with He below this is not a locus with low diversity: it is a locus
+# where MOIRE saw a single allele, so the amplicon failed or was dropped by
+# that year's pipeline. Section 2b uses it to decide which loci are usable,
+# and writes that list for the rest of the project.
+he_dead <- 0.05
+
+# TRUE = only the loci that worked in BOTH years, which section 2b derives
+# below (and which script 2 then uses).
+# FALSE = all diversity loci, which lets the dead 2022 amplicons back in.
 use_working_only <- TRUE
 
 # Which loci the headline He is computed on. No number is hardcoded: section
@@ -113,9 +139,135 @@ He_all <- He_raw %>%
 cat("\nLoci per year, diversity or not:\n")
 He_all %>% count(year, is_diversity = !is.na(target)) %>% print(n = Inf)
 
+# 2b. Is the 2022 vs 2023 difference biology or the pipeline? ----
+# Moved here from the locus map script, because it needs the He values.
+#
+# Every diversity locus is measured in both years, so its He in 2022 can be
+# put next to its He in 2023 and the difference taken WITHIN the locus. That
+# removes the locus itself, which is the biggest source of variation, from the
+# comparison.
+#
+# How to read it: a biological change in diversity moves some loci up and
+# others down, so the differences scatter around their mean. A pipeline that
+# calls more alleles moves nearly EVERY locus in the same direction. So the
+# number to look at is not the mean difference, it is the PROPORTION of loci
+# that moved up: around 50% is noise, above roughly 80% is systematic and the
+# pipeline version is then the obvious candidate.
+
+# post_stat_med is already MOIRE's posterior MEDIAN He for that locus in that
+# district, so the summary across districts is the MEAN of those medians: the
+# He of this project, the same quantity script 2 puts in the database.
+he_year <- He_all %>%
+  filter(!is.na(target), !is.na(post_stat_med)) %>%
+  group_by(target, year) %>%
+  summarise(He = mean(post_stat_med), .groups = "drop") %>%
+  pivot_wider(names_from = year, values_from = He, names_prefix = "He_") %>%
+  filter(!is.na(He_2022), !is.na(He_2023)) %>%
+  mutate(diff = He_2023 - He_2022)
+
+cat("\nLoci measured in both years:", nrow(he_year), "\n")
+cat("mean difference (2023 - 2022):", round(mean(he_year$diff), 4), "\n")
+cat("loci that went UP in 2023:", sum(he_year$diff > 0), "of", nrow(he_year),
+    paste0("(", round(100 * mean(he_year$diff > 0)), "%)"), "\n")
+
+cat("\nPaired tests on all loci measured in both years:\n")
+print(t.test(he_year$He_2023, he_year$He_2022, paired = TRUE))
+print(suppressWarnings(wilcox.test(he_year$He_2023, he_year$He_2022,
+                                   paired = TRUE)))
+
+# the dead loci: He of essentially zero in one year against a normal value in
+# the other. That is a failed amplicon, not low diversity, and it is what
+# drags a yearly mean down.
+cat("\nLoci effectively dead (He <", he_dead, ") in each year:\n")
+he_year %>%
+  summarise(dead_2022 = sum(He_2022 < he_dead),
+            dead_2023 = sum(He_2023 < he_dead),
+            dead_both = sum(He_2022 < he_dead & He_2023 < he_dead)) %>%
+  print(width = Inf)
+
+cat("\nThe dead ones, listed so they can be looked at one by one:\n")
+he_year %>% filter(He_2022 < he_dead | He_2023 < he_dead) %>%
+  arrange(He_2022) %>% print(n = Inf)
+
+cat("\nThe 10 loci that disagree most between the years:\n")
+he_year %>% arrange(desc(abs(diff))) %>% slice_head(n = 10) %>% print()
+
+# the same paired test with the dead loci taken out of BOTH years. This is the
+# comparison to report: loci that worked in both years, and no locus kept in
+# one year that failed in the other.
+he_ok <- he_year %>% filter(He_2022 >= he_dead, He_2023 >= he_dead)
+
+cat("\nLoci working in both years:", nrow(he_ok), "of", nrow(he_year), "\n")
+cat("mean He 2022:", round(mean(he_ok$He_2022), 3),
+    " mean He 2023:", round(mean(he_ok$He_2023), 3), "\n")
+cat("loci up in 2023:", sum(he_ok$diff > 0), "of", nrow(he_ok),
+    paste0("(", round(100 * mean(he_ok$diff > 0)), "%)"), "\n")
+
+cat("\nPaired tests on the loci working in both years:\n")
+print(t.test(he_ok$He_2023, he_ok$He_2022, paired = TRUE))
+print(suppressWarnings(wilcox.test(he_ok$He_2023, he_ok$He_2022,
+                                   paired = TRUE)))
+
+# each point is one locus. Points on the dashed line mean the two years agree;
+# a cloud sitting above it means 2023 is higher almost everywhere, which is
+# the systematic shift.
+p_year_scatter <- ggplot(he_year, aes(He_2022, He_2023)) +
+  geom_point(aes(colour = He_2022 < he_dead | He_2023 < he_dead),
+             size = 1.2, alpha = 0.75) +
+  geom_abline(slope = 1, intercept = 0, colour = "#94A3B8",
+              linetype = "dashed") +
+  scale_colour_manual(values = c(`FALSE` = "#0C4A6E", `TRUE` = "#C2410C"),
+                      labels = c("worked in both years",
+                                 paste0("He < ", he_dead, " in one year")),
+                      name = NULL) +
+  coord_equal() +
+  labs(x = "He 2022", y = "He 2023",
+       title = "The same locus, both years",
+       subtitle = paste0(sum(he_year$diff > 0), " of ", nrow(he_year),
+                         " loci higher in 2023")) +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "bottom")
+
+ggsave(file.path(out_dir, "he_year_comparison.png"), p_year_scatter,
+       width = 6.5, height = 6.5, dpi = dpi_out)
+
+write_csv(he_year, file.path(out_dir, "he_per_locus_both_years.csv"))
+
+# THE DECISION this section exists to make, written where the whole project
+# can read it: the loci usable in both years.
+working_targets <- he_ok$target
+
+saveRDS(working_targets,
+        file.path(directory, "targets_working_both_years.rds"))
+
+cat("\ntargets_working_both_years.rds written:", length(working_targets),
+    "loci\n")
+
+# district means on all loci next to district means on the working loci, so
+# the size of the panel effect is visible
+he_compare <- He_all %>%
+  filter(!is.na(target), !is.na(post_stat_med)) %>%
+  group_by(year, district) %>%
+  summarise(n_loci_all     = n(),
+            meanHe_all     = mean(post_stat_med),
+            n_loci_working = sum(target %in% working_targets),
+            meanHe_working = mean(post_stat_med[target %in%
+                                                  working_targets]),
+            .groups = "drop") %>%
+  mutate(difference = meanHe_working - meanHe_all)
+
+cat("\nAll diversity loci vs the loci working in both years:\n")
+he_compare %>% mutate(across(where(is.numeric), ~ round(.x, 3))) %>%
+  print(n = Inf, width = Inf)
+
+write_csv(he_compare, file.path(out_dir, "he_compare_shared_loci.csv"))
+
+
+# 2c. The data everything below uses ------------------------------
+
 he <- He_all %>%
   filter(!is.na(target), !is.na(post_stat_med)) %>%
-  { if (use_working_only) filter(., target %in% good_targets) else . } %>%
+  { if (use_working_only) filter(., target %in% working_targets) else . } %>%
   # the population: one district in one year, which is what MOIRE was run on
   mutate(population = paste(district, year)) %>%
   select(population, district, year, target, locus, He = post_stat_med)
@@ -592,6 +744,168 @@ ggsave(file.path(out_dir, "he_mean_by_population.png"), p_mean,
        dpi = dpi_out, limitsize = FALSE)
 
 
+# 5b. SENSITIVITY: how many of the most diverse loci? --------------
+# The question: does it matter whether He is summarised over every diversity
+# locus or only over the most diverse ones, and if it does, where does it
+# stop mattering? So the same table is built for several subset sizes at
+# once, not just the paper's 30.
+#
+# He here is the MEAN of post_stat_med, which is already MOIRE's posterior
+# median per locus, so this is the same quantity the database carries.
+#
+# What to read: `difference` says how much the subset moves the VALUE, and
+# the rank shift says whether it moves the ORDER of the districts, which is
+# what the analysis rests on. A subset that changes the value but not the
+# order is cosmetic. The size to report is the smallest one whose ranking
+# still agrees with the full set, and 30 is only the paper's choice.
+#
+# The loci are ranked by their median He across ALL populations, never within
+# one, so the selection cannot manufacture a difference between districts.
+#
+# The province comes from the metadata written by 0a and 0b, because the
+# MOIRE output only knows the district.
+
+sens_sizes <- c(30, 50, 80)
+sens_sizes <- sort(unique(sens_sizes[sens_sizes < n_distinct(he$target)]))
+
+meta_files <- file.path(directory, c("ANC22_metadata_clean.rds",
+                                     "ANC23_metadata_clean.rds"))
+
+if (all(file.exists(meta_files))) {
+  
+  # Only the three columns needed are taken from each year, BEFORE binding
+  # them. Binding the whole tables fails, because a column can have a
+  # different type in the two years (Run_number is a number in 2022 and text
+  # like "Run3, Run5" in 2023), and nothing here needs those columns anyway.
+  district_province <- map_dfr(meta_files, function(f) {
+    readRDS(f) %>%
+      transmute(district = str_squish(str_to_title(as.character(district))),
+                province = str_squish(str_to_title(as.character(province))),
+                year     = as.integer(year))
+  }) %>%
+    filter(!is.na(district), !is.na(province)) %>%
+    distinct()
+  
+  # a district must sit in ONE province, or the province rows would double
+  # count it
+  dup_prov <- district_province %>% distinct(district, province) %>%
+    count(district) %>% filter(n > 1)
+  
+  cat("\nDistricts assigned to more than one province (must be 0):",
+      nrow(dup_prov), "\n")
+  if (nrow(dup_prov) > 0) print(dup_prov, n = Inf)
+  
+  he_prov <- he %>%
+    mutate(district = str_squish(str_to_title(as.character(district))),
+           year = as.integer(year)) %>%
+    left_join(district_province %>% distinct(district, province),
+              by = "district")
+  
+  cat("\nLoci rows with no province (the district name does not match the",
+      "metadata):", sum(is.na(he_prov$province)), "\n")
+  if (any(is.na(he_prov$province)))
+    he_prov %>% filter(is.na(province)) %>% distinct(district) %>%
+    print(n = Inf)
+  
+  # the locus sets compared: all of them, then each subset size
+  sens_sets <- c(list(all = sort(unique(he$target))),
+                 set_names(map(sens_sizes, top_targets_n),
+                           paste0("top", sens_sizes)))
+  
+  sens_labels <- c(all = paste0("All ", n_distinct(he$target)),
+                   set_names(paste0("Top ", sens_sizes),
+                             paste0("top", sens_sizes)))
+  
+  cat("\nLocus sets compared:", paste(unname(sens_labels), collapse = ", "),
+      "\n")
+  
+  # one summary, used for every level and every locus set
+  he_by <- function(d, unit, tg) {
+    d %>%
+      filter(target %in% tg) %>%
+      group_by(unit_name = .data[[unit]], year) %>%
+      summarise(n_loci = n_distinct(target),
+                meanHe = mean(He),
+                .groups = "drop") %>%
+      mutate(level = unit, .before = 1)
+  }
+  
+  sens <- imap_dfr(sens_sets, function(tg, nm) {
+    bind_rows(he_by(he_prov, "district", tg),
+              he_by(filter(he_prov, !is.na(province)), "province", tg)) %>%
+      mutate(set_id = nm, locus_set = unname(sens_labels[nm]))
+  }) %>%
+    # ranked WITHIN level, year and locus set: 2022 and 2023 went through
+    # different pipeline versions and are not comparable
+    group_by(level, year, set_id) %>%
+    mutate(rank = rank(-meanHe)) %>%
+    ungroup()
+  
+  # every subset against the full set, unit by unit
+  sens_base <- sens %>%
+    filter(set_id == "all") %>%
+    select(level, unit_name, year, meanHe_all = meanHe, rank_all = rank)
+  
+  sens_vs_all <- sens %>%
+    filter(set_id != "all") %>%
+    left_join(sens_base, by = c("level", "unit_name", "year")) %>%
+    mutate(difference = meanHe - meanHe_all,
+           rank_shift = rank - rank_all)
+  
+  cat("\nHe by district and province, on each locus set:\n")
+  sens %>% arrange(level, year, set_id, desc(meanHe)) %>%
+    mutate(across(where(is.numeric), ~ round(.x, 3))) %>%
+    print(n = Inf, width = Inf)
+  
+  # THE ANSWER to "is 30 enough": one row per locus set, level and year
+  sens_agree <- sens_vs_all %>%
+    group_by(level, year, locus_set) %>%
+    summarise(n_units         = n(),
+              n_loci          = max(n_loci),
+              rho             = if (n() >= 3)
+                suppressWarnings(cor(meanHe, meanHe_all,
+                                     method = "spearman"))
+              else NA_real_,
+              mean_difference = mean(difference),
+              max_difference  = max(abs(difference)),
+              max_rank_shift  = max(abs(rank_shift)),
+              units_reordered = sum(rank_shift != 0),
+              .groups = "drop") %>%
+    arrange(level, year, n_loci)
+  
+  cat("\nEach subset against ALL loci. rho = 1 and max_rank_shift = 0 means",
+      "the subset tells the same story as the full panel:\n")
+  sens_agree %>% mutate(across(where(is.numeric), ~ round(.x, 3))) %>%
+    print(n = Inf, width = Inf)
+  
+  write_csv(sens, file.path(out_dir, "he_sensitivity_locus_set.csv"))
+  write_csv(sens_agree,
+            file.path(out_dir, "he_sensitivity_locus_set_agreement.csv"))
+  
+  # the same thing as a picture: one line per unit, He against subset size
+  p_sens <- sens %>%
+    mutate(n_in_set = n_loci) %>%
+    ggplot(aes(n_in_set, meanHe, group = unit_name, colour = factor(year))) +
+    geom_line(alpha = 0.7) +
+    geom_point(size = 0.9) +
+    facet_wrap(~ str_to_title(level)) +
+    scale_colour_viridis_d(option = "inferno", begin = 0.2, end = 0.7) +
+    labs(x = "Number of most diverse loci used", y = "Mean He",
+         colour = "Year",
+         title = "Does the number of loci change the picture?",
+         subtitle = "one line per district or province") +
+    theme_minimal(base_size = 11)
+  
+  ggsave(file.path(out_dir, "he_sensitivity_locus_set.png"), p_sens,
+         width = 9, height = 5, dpi = dpi_out)
+  
+} else {
+  message("ANC22_metadata_clean.rds / ANC23_metadata_clean.rds not found, ",
+          "so the province rows cannot be built. Run 0a and 0b first.")
+  sens <- tibble(); sens_agree <- tibble()
+}
+
+
 # 6. STEP 3b: do the populations differ? -------------------------
 # Three tests, all PAIRED BY LOCUS, because every population is measured at
 # the same loci:
@@ -760,3 +1074,61 @@ cat("\nDone. he_per_population.csv holds the median and mean He per population o
     "subset moves the answer. Nothing downstream changes until script 2 is",
     "pointed at targets_top", n_top, "_diverse.rds.\n")
 
+
+# 7b. The sensitivity table in Word -------------------------------
+# One row per district-year and per province-year, with the mean He and the
+# rank on each locus set side by side. Same formatting rules as every other
+# table of this project. There is no p column on purpose: the subsets are
+# nested and measured on the same samples, so a test between them would not
+# mean anything. The sensitivity question is whether the VALUE and the ORDER
+# move, which is what the table and its caption say.
+
+if (nrow(sens) > 0) {
+  
+  sens_doc <- sens %>%
+    mutate(locus_set = factor(locus_set, levels = unname(sens_labels))) %>%
+    select(level, unit_name, year, locus_set, meanHe, rank) %>%
+    mutate(meanHe = round(meanHe, 3)) %>%
+    pivot_wider(names_from = locus_set, values_from = c(meanHe, rank),
+                names_glue = "{locus_set}: {.value}") %>%
+    rename_with(~ str_replace(.x, ": meanHe", " (He)")) %>%
+    rename_with(~ str_replace(.x, ": rank", " (rank)")) %>%
+    arrange(level, year, .data[[paste0(sens_labels[["all"]], " (rank)")]]) %>%
+    rename(Level = level, Unit = unit_name, Year = year) %>%
+    mutate(Level = str_to_title(Level)) %>%
+    mutate(across(everything(), ~ replace_na(as.character(.x), "-")))
+  
+  agree_txt <- sens_agree %>%
+    mutate(txt = paste0(level, " ", year, ", ", locus_set, ": rho = ",
+                        round(rho, 3), ", largest rank shift ",
+                        max_rank_shift, ", largest He difference ",
+                        round(max_difference, 3))) %>%
+    pull(txt) %>% paste(collapse = "; ")
+  
+  ft_sens <- flextable(sens_doc) %>%
+    set_caption(paste0(
+      "Sensitivity of He to the number of loci used, by district and by ",
+      "province. He is the mean of MOIRE's per-locus post_stat_med, over ",
+      "all ", n_distinct(he$target), " diversity loci and over the ",
+      paste(sens_sizes, collapse = ", "), " most diverse of them. The loci ",
+      "are ranked by their median He across ALL populations, never within ",
+      "one, so the selection cannot manufacture a difference between ",
+      "districts. Ranks are within each level, year and locus set. ",
+      "Agreement with the full panel: ", agree_txt,
+      ". The two years were processed with different MAD4HatTeR versions, ",
+      "so He is not comparable between 2022 and 2023 and no between-year ",
+      "difference should be read from this table.")) %>%
+    theme_booktabs() %>%
+    fontsize(size = 8, part = "all") %>%
+    autofit() %>%
+    set_table_properties(layout = "fixed")
+  
+  print(ft_sens)
+  save_as_docx(ft_sens,
+               path = file.path(out_dir, "he_sensitivity_locus_set.docx"),
+               pr_section = prop_section(
+                 page_size = page_size(orient = "landscape")))
+  
+  cat("\nhe_sensitivity_locus_set.docx written:", nrow(sens_doc), "rows,",
+      length(sens_labels), "locus sets\n")
+}
