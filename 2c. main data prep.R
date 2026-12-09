@@ -11,19 +11,24 @@
 # files that earlier ones wrote, so the whole chain runs once, top to bottom:
 #
 #   0a. metadata prep 2022.R  ->  ANC22_metadata_clean.rds
+#                                 ANC_prevalence_dy.rds
 #   0b. metadata prep 2023.R  ->  ANC23_metadata_clean.rds
 #   0c. locus map.R           ->  locus_map.rds
-#   2a. He calculation.R      ->  targets_working_both_years.rds
-#                                 targets_top<n>_diverse.rds
+#   2a. He calculation.R      ->  he_district_year.rds
 #   2b. relatedness.R         ->  IBD_district_year.rds, IBD_per_sample.rds
 #   2c. this script           ->  ANC_merged.rds  (+ ANC_merged_all.rds)
+#
+# This script no longer computes anything that an earlier one has already
+# computed. It does not touch the He files, the locus map or a district name:
+# the He of each district-year arrives ready from 2a, prevalence from 0a, and
+# every table it joins already carries `district_key`.
 #
 # Nothing here reads ANC_merged or anything made from it, so there is no
 # second pass: run 0a, 0b, 0c, 2a, 2b, then this.
 #
 # What the joins attach, in order:
-#   section 9   meanHe per district-year, over the 30 most diverse loci, with
-#               meanHe_top and meanHe_all kept beside it as the sensitivity
+#   section 9   meanHe per district-year, read from 2a, with meanHe_top and
+#               meanHe_all kept beside it as the sensitivity
 #   section 9b  pct_related / pct_related_25 / n_pairs_ibd per district-year
 #   section 9b2 the per-woman relatedness (mean_rel, max_rel, degree_pct...)
 #   section 9b3 removes the women with no genotypes, since this is an
@@ -178,139 +183,47 @@ COI_all %>% filter(district == "" | str_detect(district, "filtered")) %>%
   distinct(year, file)
 
 
-# 4. Read the MOIRE He --------------------------------------------
-# One row per LOCUS, not per sample. There is no sample id in these files: He
-# is a population-level statistic, so it cannot be joined by sample and gets
-# averaged per district below.
-
-he_files_2022 <- list.files(moire_dir_2022, pattern = "He_Results.txt$",
-                            full.names = TRUE)
-he_files_2023 <- list.files(moire_dir_2023, pattern = "He_Results.txt$",
-                            full.names = TRUE)
-
-He_2022 <- read_tsv(he_files_2022, id = "file") %>%
-  mutate(year = 2022L,
-         district = basename(file) %>%
-           str_remove("^allele_table_") %>%
-           str_remove("_filtered_He_Results.txt$"))
-
-He_2023 <- read_tsv(he_files_2023, id = "file") %>%
-  mutate(year = 2023L,
-         district = basename(file) %>%
-           str_remove("^allele_table_") %>%
-           str_remove("_filtered_He_Results.txt$"))
-
-He_all <- bind_rows(He_2022, He_2023)
-
-count(He_all, year)
-
-
-# 5. Mean He per district and year --------------------------------
-# One value per district and year, averaging post_stat_med over all loci.
-# MOIRE was run on one file per district per year, so this is the grouping its
-# output comes in, and section 2b showed that is also the collection year.
-# n_loci is how many loci went into each mean: a district with far fewer loci
-# than the others has a mean that is not comparable.
-
-# The He files hold EVERY locus MOIRE was given, diversity and resistance
-# together: 232 loci in 2022 and 238 in 2023, of which only 165 are diversity.
-# The resistance amplicons are deliberately low-diversity, so leaving them in
-# drags the mean He down by about 0.08. The mean is therefore taken over the
-# diversity loci only, using the map from "0c. locus map.R". Run that first.
-locus_map <- readRDS(file.path(directory, "locus_map.rds"))
-
-He_all <- He_all %>%
-  left_join(locus_map %>% select(target, locus = locus_2022), by = "locus") %>%
-  rename(target_22 = target) %>%
-  left_join(locus_map %>% select(target, locus = locus_2023), by = "locus") %>%
-  mutate(target = coalesce(target_22, target)) %>%
-  select(-target_22)
-
-# check: how many loci of each year are diversity loci
-He_all %>% count(year, is_diversity = !is.na(target))
-
-# And of those 165, seven failed in 2022: He of essentially zero, meaning
-# MOIRE saw a single allele, against 0.36 to 0.57 in 2023. A failed amplicon
-# is not low diversity, so those seven are dropped from BOTH years, leaving
-# 158. "0c. locus map.R" works out which they are and saves the list.
-# Dropping them removes most of what was left of the between-year gap:
-#   all 232/238 loci      0.449 vs 0.500
-#   165 diversity loci    0.491 vs 0.518
-#   158 working loci      0.506 vs 0.521   <- what is used here
-good_targets <- readRDS(file.path(directory, "targets_working_both_years.rds"))
-
-# WHICH LOCI THE DATABASE He IS BUILT ON (Helena, 7/12/2026)
-# The headline He is the mean over the n_top MOST DIVERSE loci, not over all
-# of them. The reason is dilution: a locus that is near-monomorphic
-# everywhere adds a value close to zero to every district's mean, so it pulls
-# all the districts towards each other and shrinks the very differences the
-# analysis is about. With the subset the districts sit higher and the
-# differences between them are not diluted. The narrower the subset, the
-# stronger both effects: with 10 loci the He is higher than with 30, and it
-# rests on 10 numbers per district-year, so check n_loci_top in the printout
-# below before trusting a district-year's value.
+# 4. Read the He per district-year --------------------------------
+# This was sections 4 and 5, which read the He files and took the means. Both
+# are gone; what is left is one read. The section numbers after it are
+# unchanged, so there is no section 5 any more.
 #
-# The subset cannot bias the comparison between districts, because the loci
-# are ranked on their median He across ALL populations, never within one.
-# "2a. He calculation.R" does that ranking and saves the list.
+# NOT COMPUTED HERE any more (Helena, 8/12/2026). "2a. He calculation.R"
+# reads the MOIRE He_Results files, applies the locus map from
+# "0c. locus map.R", ranks the loci, picks the n_top most diverse ones and
+# writes one row per district-year. This script joins that file.
 #
-# meanHe_all is kept beside it, over the 158 loci that worked in both years,
-# as the sensitivity: the two rank the districts the same way (Spearman 0.96
-# to 0.99, no district moving more than one place), so any analysis can be
-# repeated on it.
-# n_top must be the same number as n_top_choice in "2a. He calculation.R",
-# because that script names the file after it. It is written here rather than
-# buried in a file name so that changing the headline is one line in each
-# script and the mismatch is caught instead of guessed.
-n_top  <- 10                   # Helena, 7/12/2026 (was 30)
-he_set <- "top"                # "top" or "all"; this chooses the headline
+# It used to be done in both scripts, each with its own copy of n_top and
+# he_set, so when the two copies disagreed the database quietly carried a
+# different He from every figure 2a had drawn. Now there is one calculation
+# and one place where the locus set is chosen.
+#
+# What the file holds, per district-year:
+#   meanHe        the headline, whichever set 2a's he_set chose
+#   n_loci        how many loci that mean rests on
+#   meanHe_top    the n_top most diverse loci
+#   meanHe_all    every working locus, the sensitivity
+#   district_key  the district name rule already applied, so nothing here
+#                 has to touch a name
 
-top_file <- file.path(directory, paste0("targets_top", n_top, "_diverse.rds"))
+he_file <- file.path(directory, "he_district_year.rds")
 
-if (!file.exists(top_file)) {
-  # which lists DO exist, so a mismatch says what to do rather than only
-  # that something is missing
-  have <- list.files(directory, pattern = "^targets_top\\d+_diverse\\.rds$")
-  stop(basename(top_file), " not found. Set n_top here to the same number as ",
-       "n_top_choice in '2a. He calculation.R' and run that script first. ",
-       if (length(have) > 0)
-         paste0("Lists that do exist: ", paste(have, collapse = ", "), ".")
-       else "No list of top loci exists yet.")
-}
+if (!file.exists(he_file))
+  stop(basename(he_file), " not found. Run '2a. He calculation.R' first: it ",
+       "chooses the locus set and writes the He of every district-year.")
 
-top_targets <- readRDS(top_file)
+He_district <- readRDS(he_file)
 
-cat("\nLoci for the headline He:", length(top_targets),
-    " loci for the sensitivity:", length(good_targets), "\n")
+cat("\nHe read from", basename(he_file), ":", nrow(He_district),
+    "district-years\n")
+cat("The headline He is the", unique(He_district$he_set_used), "set, over",
+    unique(He_district$n_top_used), "loci\n\n")
 
-He_district <- He_all %>%
-  filter(!is.na(target), !is.na(post_stat_med)) %>%
-  group_by(year, district) %>%
-  summarise(
-    meanHe_top   = mean(post_stat_med[target %in% top_targets]),
-    n_loci_top   = sum(target %in% top_targets),
-    meanHe_all   = mean(post_stat_med[target %in% good_targets]),
-    n_loci_all   = sum(target %in% good_targets),
-    .groups = "drop"
-  ) %>%
-  # meanHe is the one every later script uses, so which set it is comes from
-  # he_set above and nowhere else
-  mutate(meanHe = if (he_set == "top") meanHe_top else meanHe_all,
-         n_loci = if (he_set == "top") n_loci_top else n_loci_all)
-
-# checks
-cat("\nHe per district-year, both locus sets (meanHe is the", he_set,
-    "one):\n")
-He_district %>% mutate(across(where(is.numeric), ~ round(.x, 3))) %>%
-  print(n = Inf, width = Inf)
-
-cat("\nDifference the locus set makes (top", n_top, "minus all):\n")
 He_district %>%
-  summarise(mean_difference = mean(meanHe_top - meanHe_all),
-            max_difference  = max(abs(meanHe_top - meanHe_all))) %>%
-  mutate(across(everything(), ~ round(.x, 3))) %>% print(width = Inf)
-
-sum(is.na(He_all$post_stat_med))   # loci with no He estimate
+  select(district, year, meanHe, n_loci, meanHe_top, meanHe_all) %>%
+  mutate(across(where(is.double), ~ round(.x, 3))) %>%
+  arrange(district, year) %>%
+  print(n = Inf, width = Inf)
 
 
 # 6. Read the allele tables ---------------------------------------
@@ -481,10 +394,12 @@ ANC_merged %>% filter(is.na(post_effective_coi_med)) %>%
 # stops the script if it happens. Everything else (eCOI, polyclonal) is per
 # sample and regroups freely.
 
+# Joined on district_key, which 0a and 0b put on the metadata and 2a put on
+# the He table. Neither side is renamed or re-cleaned here.
 ANC_merged <- ANC_merged %>%
-  left_join(He_district %>% select(year, district, meanHe, n_loci,
+  left_join(He_district %>% select(year, district_key, meanHe, n_loci,
                                    meanHe_top, meanHe_all),
-            by = c("year", "district"))
+            by = c("year", "district_key"))
 
 # checks. Same as above: 0 while every district has He in both years, but a
 # district whose samples all came off an excluded plate will have no He and
@@ -513,23 +428,24 @@ ANC_merged %>% count(year, district, meanHe) %>% print(n = Inf)
 
 ibd_file <- file.path(directory, "IBD_district_year.rds")
 
-# THE JOIN KEY. This is where the relatedness columns came out NA: the IBD
-# side was cleaned (squished and title-cased) and the database side was not,
-# so "Chemba" never met "CHEMBA". Both sides now go through the SAME function,
-# into a temporary key column that is dropped again afterwards, and the keys
-# that exist on only one side are printed before anything is joined.
-norm_district <- function(x) str_squish(str_to_title(x))
+# THE JOIN KEY. This is where the relatedness columns once came out NA: the
+# IBD side was cleaned and the database side was not, so "Chemba" never met
+# "CHEMBA". There is no cleaning here at all any more. "2b. relatedness.R"
+# writes district_key on its two files, 0a and 0b write it on the metadata,
+# and both sides arrive already speaking the same language. The keys that
+# exist on only one side are still printed before anything is joined.
 
 if (file.exists(ibd_file)) {
   ibd_dy <- readRDS(ibd_file) %>%
-    mutate(district_key = norm_district(district),
-           year         = as.integer(year)) %>%
+    mutate(year = as.integer(year)) %>%
     filter(!is.na(year)) %>%
     select(district_key, year, pct_related, pct_related_25, n_pairs_ibd)
   
-  ANC_merged <- ANC_merged %>%
-    mutate(district_key = norm_district(district),
-           year         = as.integer(year))
+  if (!"district_key" %in% names(ibd_dy))
+    stop("IBD_district_year.rds has no district_key column. Re-run ",
+         "'2b. relatedness.R': it now writes the key that this join uses.")
+  
+  ANC_merged <- ANC_merged %>% mutate(year = as.integer(year))
   
   # what the two sides actually hold, before the join
   cat("\nDistrict-years in IBD_district_year.rds:",
@@ -574,7 +490,9 @@ if (file.exists(ibd_file)) {
     count(year, district, pct_related, pct_related_25, n_pairs_ibd) %>%
     print(n = Inf, width = Inf)
   
-  ANC_merged <- ANC_merged %>% select(-district_key)
+  # district_key is NOT dropped: scripts 3, 4, 5 and 07_prep join on it, and
+  # rebuilding it in each of them is exactly the duplication this chain is
+  # getting rid of.
   
 } else {
   message("IBD_district_year.rds not found: run '2b. relatedness.R' first. ",
@@ -737,7 +655,7 @@ stopifnot(all(!is.na(ANC_merged$post_effective_coi_med)))
 # written to district_years_dropped.csv, and ANC_merged_all.rds, saved in
 # 9b3, still holds every woman, so the filter can be audited or undone.
 
-min_women <- 25
+min_women <- 15
 
 ANC_merged <- ANC_merged %>%
   group_by(year, district) %>%
